@@ -94,6 +94,21 @@ test('Convert unibody model to code then back', () => {
   expect(encodeCosmosConfig(secondCosmos)).toMatchObject(encodeCosmosConfig(cosmos))
 })
 
+test('Unibody center-cluster trackball survives conversion to code', () => {
+  const cosmos = decodeConfigIdk(
+    'Cn8KDxIFEIA/ICcSABIAEgA4MQoPEgUQgEsgJxIAEgASADgdChwSBRCAVyAnEgASABIDELAvEgMQsF84CUCE8LwCChcSBRCAYyAnEgASABIDELA7EgMQsGs4CgoVEgUQgG8gJxIAEgASADgeQJCGirAHGABA9p2grvBVSNzwoqABCpIBChcSExDAwAJAgICYAkjCmaCVkLwBUEM4CAoVEhAQQECAgCBI0JWA3ZD1A1ALUJ4CChYSEhBAQICAzAJIwpmglZC8AVCGAVA6ChQSEBBAQICA+AFI5pn8p5ALUFdQfwoVEhAQQECAgKQDSPCZzLXQMFB0UJUBGAIiCgjIARDIARgAIABAwo2EpNAxSK2R3I3BkwZIDmgDeNSbvH4=',
+  )
+  setPreset(cosmos, 'center', 'trackball', 'center')
+  const code = toCode(cosmos).replaceAll(': Key[]', '').replace(': Options', '')
+
+  const confFn = Function('Trsf', 'mirror', 'flipKeyLabels', code.replace('export default', 'return'))
+  const newConf = confFn(ETrsf, mirror, flipKeyLabels) as FullCuttleform
+
+  const centerKeys = newConf.unibody!.keys.filter(k => k.cluster == 'center')
+  expect(centerKeys.length).toBeGreaterThan(0)
+  expect(centerKeys.some(k => k.type == 'trackball')).toBe(true)
+})
+
 test('Ensure long letters are saved', () => {
   const cosmos = decodeConfigIdk(
     'CmIKDRIFEKBPIAkSADgTQAAKGBIFEKBbIAkSAxCwLxIDELBfOABAgPC8AgoVEgUQoGcgCRIDELA7EgMQsGs4FEAAChESBRCgcyAJEgA4KECAhorABxgAQJaD2J/wVUjc8KKgAQodGAIiCgjIARDIARgAIABAy4v8n9AxSK2R3I3BkwY=',

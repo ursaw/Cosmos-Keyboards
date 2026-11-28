@@ -68,7 +68,12 @@ export function toCode(proto: CosmosKeyboard) {
   const screwStuff: string[] = []
 
   for (const [name, kbd] of objEntries(cosmosConf)) {
-    const sides = name == 'center' ? ['center'] : ['fingers', 'thumbs']
+    // Unibody keyboards can also contain center-cluster keys (e.g. a trackball between the halves)
+    const sides = name == 'center' ? ['center'] : [
+      'fingers',
+      'thumbs',
+      ...(kbd!.keys.some(k => k.cluster == 'center') ? ['center'] : []),
+    ]
 
     fingerReferences.push(
       `  ${name}: {`,
