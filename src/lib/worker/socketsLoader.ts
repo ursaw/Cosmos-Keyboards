@@ -5,9 +5,10 @@ import { makeAsyncCacher } from './modeling/cacher'
 import { getOC } from './modeling/index'
 import type Trsf from './modeling/transformation'
 
-let keyUrls: Record<string, { default: string }> | undefined = {}
+// Lazy (non-eager): see gltfLoader.ts. Only the STEP files actually used are requested.
+let keyUrls: Record<string, () => Promise<string>> | undefined = {}
 try {
-  keyUrls = import.meta.glob(['$target/*.step', '$assets/*.step'], { query: '?url', eager: true })
+  keyUrls = import.meta.glob<string>(['$target/*.step', '$assets/*.step'], { query: '?url', import: 'default' })
 } catch (e) {
   keyUrls = undefined
 }
@@ -21,13 +22,15 @@ const keyCacher = makeAsyncCacher(async (key: CuttleKey) => {
     ? PART_INFO[key.type].stepFile.replace('.step', variantURL(key) + '.step')
     : `/target/splitsocket-${key.type}${variantURL(key)}.step`
   if (!url) throw new Error(`No model for key ${key.type}`)
-  const urls = keyUrls || JSON.parse(process.env.SOCKET_URLS!)
-  if (!urls[url]) throw new Error(`Model for url ${url} does not exist`)
-  return keyUrls
-    ? await fetch(urls[url].default).then(r => r.blob())
+  if (keyUrls) {
+    if (!keyUrls[url]) throw new Error(`Model for url ${url} does not exist`)
+    return await fetch(await keyUrls[url]()).then(r => r.blob())
       .then(r => importSTEP(r) as Promise<Solid>)
-    : (await import(process.env.FS!)).readFile(urls[url].default)
-      .then((r: ArrayBuffer) => importSTEP(new Blob([r])) as Promise<Solid>)
+  }
+  const urls = JSON.parse(process.env.SOCKET_URLS!)
+  if (!urls[url]) throw new Error(`Model for url ${url} does not exist`)
+  return (await import(process.env.FS!)).readFile(urls[url].default)
+    .then((r: ArrayBuffer) => importSTEP(new Blob([r])) as Promise<Solid>)
 })
 
 const extendedKeyCacher = makeAsyncCacher(async (key: CuttleKey) => {

@@ -29,7 +29,7 @@
   import FilamentChart from './lib/FilamentChart.svelte'
   import DarkTheme from './lib/DarkTheme.svelte'
   import { serialize, deserialize, type State } from './lib/serialize'
-  import { WorkerPool, type TaskError } from './lib/workerPool'
+  import { WorkerPool, isCancelled, type TaskError } from './lib/workerPool'
   import {
     fullEstimatedCenter,
     fullEstimatedSize,
@@ -109,6 +109,11 @@
   let editorContent: string
   let hideWall = false
   let lastRenderNumber = 0
+  /** renderNumber of the most recent *full* render. Temp (drag-preview) renders don't touch it,
+   * so they can't prevent a full render from finishing its progress bar. */
+  let lastFullRender = 0
+  /** Upper bound for a single worker task; a hung/crashed OpenCascade call becomes an error instead of a frozen progress bar. */
+  const TASK_TIMEOUT = { timeoutMs: 180_000 }
   let fullMatrix: any = null
 
   // @ts-ignore
@@ -295,19 +300,20 @@
   const calcOtherPromises = (conf: Cuttleform, side: KeyboardSide) => ({
     intersectionsPromise: pool.execute(
       (w) => w.intersections(conf, side) as Promise<ConfErrors>,
-      'Intersections'
+      'Intersections',
+      TASK_TIMEOUT
     ),
-    cutPromise: pool.execute((w) => w.cutWall(conf), 'Cut wall'),
-    holderPromise: pool.execute((w) => w.generateBoardHolder(conf), 'Holder'),
-    screwPromise: pool.execute((w) => w.generateScrewInserts(conf), 'Inserts'),
+    cutPromise: pool.execute((w) => w.cutWall(conf), 'Cut wall', TASK_TIMEOUT),
+    holderPromise: pool.execute((w) => w.generateBoardHolder(conf), 'Holder', TASK_TIMEOUT),
+    screwPromise: pool.execute((w) => w.generateScrewInserts(conf), 'Inserts', TASK_TIMEOUT),
     wristRestPromise: hasPro
-      ? pool.execute((w) => w.generateWristRest(conf, side == 'left'), 'Wrist Rest')
+      ? pool.execute((w) => w.generateWristRest(conf, side == 'left'), 'Wrist Rest', TASK_TIMEOUT)
       : undefined,
     secondWristRestPromise:
       hasPro && side == 'unibody'
-        ? pool.execute((w) => w.generateMirroredWristRest(conf), 'Wrist Rest 2')
+        ? pool.execute((w) => w.generateMirroredWristRest(conf), 'Wrist Rest 2', TASK_TIMEOUT)
         : undefined,
-    cutPlatePromise: pool.execute((w) => w.generatePlate(conf, true), 'Full Plate'),
+    cutPlatePromise: pool.execute((w) => w.generatePlate(conf, true), 'Full Plate', TASK_TIMEOUT),
   })
 
   function updateCenters(config: FullCuttleform, geo: FullGeometry) {
@@ -327,7 +333,9 @@
     if (oldConfig && geometry && full) {
       const differences = areDifferent2(oldConfig, conf)
       console.log('differences', differences)
-      if (differences.length == 0) return
+      // If a temp (drag preview) render ran after the last full render, that full render's
+      // results were discarded, so re-render even though the config is unchanged.
+      if (differences.length == 0 && lastRenderNumber == lastFullRender) return
       oldConfig = cloneConfig(conf)
       oldTempConfig = cloneConfig(conf)
 
@@ -335,6 +343,7 @@
         differences.every((d) => d == 'wristRestLeft' || d == 'wristRestRight' || d == 'wristRestOrigin')
       ) {
         const renderNumber = ++lastRenderNumber
+        lastFullRender = renderNumber
         console.log('PROCESSING WRIST REST', renderNumber)
         try {
           ocError = undefined
@@ -363,11 +372,14 @@
               })
             }
           }
-          generatorProgress = 1
           ocError = undefined
         } catch (e) {
-          console.error(e)
-          ocError = e as TaskError
+          if (!isCancelled(e)) {
+            console.error(e)
+            ocError = e as TaskError
+          }
+        } finally {
+          if (renderNumber == lastFullRender) generatorProgress = 1
         }
         return
       }
@@ -394,7 +406,8 @@
     if (!isRenderable(originalErr)) return
 
     const renderNumber = ++lastRenderNumber
-    console.log('PROCESSING', renderNumber)
+    if (full) lastFullRender = renderNumber
+    console.log('PROCESSING', renderNumber, full ? 'full' : 'temp')
     try {
       setBottomZ(conf, !full)
     } catch (e) {
@@ -429,7 +442,7 @@
     if (full) pool.reset()
     try {
       const quickPromises = kbdNames.map((k) =>
-        pl.execute((w) => w.generateQuick(conf[k]!, full), 'Preview')
+        pl.execute((w) => w.generateQuick(conf[k]!, full), 'Preview', TASK_TIMEOUT)
       )
       const otherPromises =
         !flags.fast && full ? kbdNames.map((k) => calcOtherPromises(conf[k]!, k)) : []
@@ -468,7 +481,7 @@
         )
         const initialLength = queue.length
         const errors: Error[] = []
-        generatorProgress = 0.2
+        if (renderNumber == lastFullRender) generatorProgress = 0.2
         while (queue.length) {
           // @ts-ignore
           const { result, finished, error } = await Promise.race(
@@ -480,7 +493,7 @@
             )
           )
           queue.splice(queue.indexOf(finished), 1)
-          if (renderNumber >= lastRenderNumber)
+          if (renderNumber == lastFullRender)
             generatorProgress = 0.2 + ((initialLength - queue.length) / initialLength) * 0.8
           if (error) {
             errors.push(error)
@@ -507,7 +520,7 @@
             }
           }
         }
-        if (errors.length) throw errors[0]
+        if (errors.length) throw errors.find((e) => !isCancelled(e)) ?? errors[0]
 
         let volume = 0
         let supportVolume = 0
@@ -535,11 +548,17 @@
           }
         }
       }
-      if (full && renderNumber >= lastRenderNumber) generatorProgress = 1
       ocError = undefined
     } catch (e) {
-      console.error(e)
-      ocError = e as TaskError
+      if (isCancelled(e)) {
+        console.log('Render', renderNumber, 'cancelled')
+      } else {
+        console.error(e)
+        if (renderNumber >= lastRenderNumber || full) ocError = e as TaskError
+      }
+    } finally {
+      // Always end the progress bar for the newest full render, even on error.
+      if (full && renderNumber == lastFullRender) generatorProgress = 1
     }
   }
 
