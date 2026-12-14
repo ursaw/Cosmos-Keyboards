@@ -5,7 +5,7 @@ import { toCode } from '../../../src/routes/beta/lib/editor/toCode'
 import { toCuttleformProto } from '../../../src/routes/beta/lib/serialize'
 import { setPreset } from '../geometry/presets'
 import { cuttleConf, type Cuttleform, type FullCuttleform } from './config'
-import { type ConnectorMaybeCustom, type CosmosCluster, type CosmosKey, type CosmosKeyboard, fromCosmosConfig, toCosmosConfig, toFullCosmosConfig } from './config.cosmos'
+import { type ConnectorMaybeCustom, type CosmosCluster, type CosmosKey, type CosmosKeyboard, fromCosmosConfig, nthIndex, nthKey, toCosmosConfig, toFullCosmosConfig } from './config.cosmos'
 import { decodeConfigIdk, decodeConnectors, encodeConnectors, encodeCosmosConfig, serializeCosmosConfig } from './config.serialize'
 import Trsf from './modeling/transformation'
 import ETrsf, { flipKeyLabels, mirror } from './modeling/transformation-ext'
@@ -107,6 +107,26 @@ test('Unibody center-cluster trackball survives conversion to code', () => {
   const centerKeys = newConf.unibody!.keys.filter(k => k.cluster == 'center')
   expect(centerKeys.length).toBeGreaterThan(0)
   expect(centerKeys.some(k => k.type == 'trackball')).toBe(true)
+})
+
+test('Unibody key indices map back to the right cluster with a center cluster', () => {
+  const cosmos = decodeConfigIdk(
+    'Cn8KDxIFEIA/ICcSABIAEgA4MQoPEgUQgEsgJxIAEgASADgdChwSBRCAVyAnEgASABIDELAvEgMQsF84CUCE8LwCChcSBRCAYyAnEgASABIDELA7EgMQsGs4CgoVEgUQgG8gJxIAEgASADgeQJCGirAHGABA9p2grvBVSNzwoqABCpIBChcSExDAwAJAgICYAkjCmaCVkLwBUEM4CAoVEhAQQECAgCBI0JWA3ZD1A1ALUJ4CChYSEhBAQICAzAJIwpmglZC8AVCGAVA6ChQSEBBAQICA+AFI5pn8p5ALUFdQfwoVEhAQQECAgKQDSPCZzLXQMFB0UJUBGAIiCgjIARDIARgAIABAwo2EpNAxSK2R3I3BkwZIDmgDeNSbvH4=',
+  )
+  setPreset(cosmos, 'center', 'trackball', 'center')
+  expect(cosmos.unibody).toBe(true)
+  expect(cosmos.clusters.find(c => c.side == 'center')).toBeDefined()
+  // Left clusters are mirrored (not stored), which is the case that used to break.
+  expect(cosmos.clusters.find(c => c.side == 'left')).toBeUndefined()
+
+  const keys = fromCosmosConfig(cosmos).unibody!.keys
+  const nConfKeys = cosmos.clusters.reduce((n, c) => n + c.clusters.reduce((m, col) => m + col.keys.length, 0), 0)
+  keys.forEach((key, i) => {
+    const index = nthIndex(cosmos, 'unibody', i)
+    expect(index).not.toBeNull()
+    expect(index!).toBeLessThan(nConfKeys)
+    expect([i, nthKey(cosmos, index!).cluster.name]).toEqual([i, key.cluster])
+  })
 })
 
 test('Ensure long letters are saved', () => {

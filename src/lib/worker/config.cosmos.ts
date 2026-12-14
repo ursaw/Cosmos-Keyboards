@@ -516,13 +516,17 @@ export function sideFromCosmosConfig(c: CosmosKeyboard, side: KeyboardSide, flip
     shell: c.shell,
     plate: c.plate,
   }
-  const clusters: CosmosCluster[] = c.clusters.filter(c => side == 'unibody' || c.side == side)
-  // Add mirrored fingers
-  if (side == 'left' && !c.clusters.find(c => c.side == 'left' && c.name == 'fingers')) clusters.unshift(mirrorCluster(c.clusters.find(c => c.side == 'right' && c.name == 'fingers')!, c))
-  if (side == 'unibody' && !c.clusters.find(c => c.side == 'left' && c.name == 'fingers')) clusters.splice(2, 0, mirrorCluster(c.clusters.find(c => c.side == 'right' && c.name == 'fingers')!, c))
-  // Add mirrored thumbs
-  if ((side == 'left' || side == 'unibody') && !c.clusters.find(c => c.side == 'left' && c.name == 'thumbs')) {
-    clusters.push(mirrorCluster(c.clusters.find(c => c.side == 'right' && c.name == 'thumbs')!, c))
+  let clusters: CosmosCluster[]
+  if (side == 'unibody') {
+    clusters = unibodyClusterOrder(c).map(({ cluster, source }) => cluster ?? mirrorCluster(source, c))
+  } else {
+    clusters = c.clusters.filter(c => c.side == side)
+    // Add mirrored fingers
+    if (side == 'left' && !c.clusters.find(c => c.side == 'left' && c.name == 'fingers')) clusters.unshift(mirrorCluster(c.clusters.find(c => c.side == 'right' && c.name == 'fingers')!, c))
+    // Add mirrored thumbs
+    if (side == 'left' && !c.clusters.find(c => c.side == 'left' && c.name == 'thumbs')) {
+      clusters.push(mirrorCluster(c.clusters.find(c => c.side == 'right' && c.name == 'thumbs')!, c))
+    }
   }
 
   for (const clusterA of clusters) {
@@ -533,6 +537,27 @@ export function sideFromCosmosConfig(c: CosmosKeyboard, side: KeyboardSide, flip
     }
   }
   return conf.keys.length ? conf : undefined
+}
+
+/**
+ * The order in which clusters are emitted as keys for a unibody keyboard.
+ * `source` is the cluster in `c.clusters` the keys come from: the cluster itself, or the
+ * right-side cluster that gets mirrored when the left side has no cluster of its own.
+ * Used by both sideFromCosmosConfig and nthIndex, so key indices always agree.
+ */
+export function unibodyClusterOrder(c: CosmosKeyboard): { cluster: CosmosCluster | null; source: CosmosCluster }[] {
+  const order: { cluster: CosmosCluster | null; source: CosmosCluster }[] = c.clusters.map(cl => ({ cluster: cl, source: cl }))
+  const rightFingers = c.clusters.find(c => c.side == 'right' && c.name == 'fingers')
+  const rightThumbs = c.clusters.find(c => c.side == 'right' && c.name == 'thumbs')
+  // Mirrored fingers go at position 2 (right after the right fingers & thumbs). Note this is
+  // *before* a center cluster, unlike an explicit left finger cluster, which sorts after it.
+  if (rightFingers && !c.clusters.find(c => c.side == 'left' && c.name == 'fingers')) {
+    order.splice(2, 0, { cluster: null, source: rightFingers })
+  }
+  if (rightThumbs && !c.clusters.find(c => c.side == 'left' && c.name == 'thumbs')) {
+    order.push({ cluster: null, source: rightThumbs })
+  }
+  return order
 }
 
 export function toCuttleKey(c: CosmosKeyboard, cluster: CosmosCluster, col: CosmosCluster, key: CosmosKey, flipLeft: boolean) {
@@ -934,23 +959,21 @@ export function nthIndex(conf: CosmosKeyboard, side: 'right' | 'left' | 'center'
   const nFingerKeys = nKeysInCluster(fingerCluster || rightFingerCluster)
 
   if (side == 'unibody') {
-    if (cuttleInd < nRightKeys) return cuttleInd
-    const leftFingerCluster = conf.clusters.find(c => c.name == 'fingers' && c.side == 'left')
-    const leftThumbCluster = conf.clusters.find(c => c.name == 'thumbs' && c.side == 'left')
-    const nFingerKeys = nKeysInCluster(leftFingerCluster || rightFingerCluster)
-
-    // Center keys sit between right and left in the global ordering.
-    if (centerCluster && cuttleInd >= nRightKeys && cuttleInd < nRightKeys + nCenterKeys) {
-      return cuttleInd
+    // Walk the clusters in the same order sideFromCosmosConfig emits them, and map the key back
+    // to its source cluster (the right-side cluster for mirrored left clusters).
+    const clusterStart = new Map<CosmosCluster, number>()
+    let n = 0
+    for (const cl of conf.clusters) {
+      clusterStart.set(cl, n)
+      n += nKeysInCluster(cl)
     }
-    // Adjust cuttleInd back to the left-keys offset that the original logic expects.
-    const adjusted = cuttleInd - (centerCluster && cuttleInd >= nRightKeys ? nCenterKeys : 0)
-
-    if (leftFingerCluster && leftThumbCluster) return adjusted + (centerCluster && cuttleInd >= nRightKeys ? nCenterKeys : 0)
-    if (!leftFingerCluster && !leftThumbCluster) return adjusted - nRightKeys
-    if (!leftFingerCluster && leftThumbCluster) return adjusted - (adjusted < nRightKeys + nFingerKeys ? nRightKeys : nFingerKeys)
-    if (adjusted < nRightKeys + nFingerKeys) return adjusted
-    return adjusted - nFingerKeys + nKeysInCluster(rightFingerCluster) - nRightKeys
+    let i = cuttleInd
+    for (const { source } of unibodyClusterOrder(conf)) {
+      const size = nKeysInCluster(source)
+      if (i < size) return clusterStart.get(source)! + i
+      i -= size
+    }
+    return null
   }
 
   if (cuttleInd < nFingerKeys) {
