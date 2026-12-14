@@ -26,17 +26,11 @@ The default `make` target only regenerates protobufs and editor types. `make qui
 
 | Path                                      | Role                                                                                                                                                                              |
 | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/routes/beta/`                        | The generator UI (the `/beta` page).                                                                                                                                              |
-| `src/routes/scan/`, `scan2/`              | Hand-scanning UI; processing in `src/routes/scan/lib/hand.ts`.                                                                                                                    |
 | `src/lib/worker/`                         | Worker-side CAD code. The hot files are `geometry.ts`, `cachedGeometry.ts`, `model.ts`, `config.ts`.                                                                              |
-| `src/lib/3d/`                             | Threlte components (rendering).                                                                                                                                                   |
-| `src/lib/loaders/`, `src/lib/runner/`     | Asset loading and worker bootstrap.                                                                                                                                               |
 | `src/proto/`                              | `.proto` schemas — source of truth for serialized configs.                                                                                                                        |
 | `src/model_gen/`                          | Build-time scripts that produce `target/` artifacts (keycaps, switches, microcontrollers, parts). Not run at app runtime.                                                         |
 | `target/`                                 | **Generated.** Don't hand-edit. Includes `target/proto/*.ts` (compiled protos), GLB/STEP assets, editor type declarations.                                                        |
 | `pro/`                                    | Pro-only features. **Gitignored — usually not present in this clone.** Code in `src/lib/worker/pro-patch/` references it conditionally; don't try to "fix" missing imports there. |
-| `docs/docs/`                              | mkdocs source for the public docs site.                                                                                                                                           |
-| `target/PseudoProfiles/`, `target/KeyV2/` | Cloned third-party repos (keycap profiles).                                                                                                                                       |
 
 ## Rendering pipeline (the part you'll edit most)
 
@@ -56,18 +50,7 @@ If a change affects how the keyboard _looks_, it almost always lands in one of t
 
 ## Tests
 
-Two test files exist and use **`bun:test`** (not vitest):
-
-- `src/lib/worker/config.test.ts`
-- `src/routes/beta/lib/editor/tuple.test.ts`
-
-Run with `npm test` (which calls `bun test`). Tests are sparse — `npm run check` (svelte-check + tsc) is the more useful local signal for most changes.
-
-## Formatting
-
-`dprint` is configured in `dprint.json` and runs on commit via `simple-git-hooks` + `lint-staged`. The Claude `PostToolUse` hook in `.claude/settings.json` formats edited files automatically — match this if you script around it.
-
-Quote style: **single quotes, no semicolons** (TS) — see `dprint.json`.
+Tests use **`bun:test`** (not vitest), in `*.test.ts` files next to the code. Run with `npm test` (which calls `bun test`). `npm run check` (svelte-check + tsc) is the more useful local signal for most changes.
 
 ## Things that will trip you up
 
@@ -77,6 +60,12 @@ Quote style: **single quotes, no semicolons** (TS) — see `dprint.json`.
 - `src/routes/lemon` is gitignored — references to it from other files are intentional.
 - Imports of `pro-patch/*` modules are conditional and may be stubbed in OSS clones.
 - The `tsconfig.json` only includes `src/routes/**/*` directly; the rest is pulled in by SvelteKit's generated `.svelte-kit/tsconfig.json`. So `tsc` invoked outside SvelteKit's wrapper will look like nothing is type-checked — use `npm run check` instead.
+- Port 8000 (mkdocs) only serves docs/blog under `/cosmos/`. Open everything through Vite on 5173; Home/Parts/Keycaps 404 on 8000 by design.
+- When the dev server runs in Docker (`docker-compose.yml`), `.svelte-kit/` is root-owned, so `npm run check` fails on the host with EACCES (`svelte-kit sync`). Run `npx svelte-check --threshold error` directly instead. Its ~21k errors in `target/gen-keyholes.cjs` are pre-existing; filter for the files you touched.
+- **Don't eagerly `import.meta.glob` asset URLs in code that workers load.** In dev mode every `?url` match is its own module request, made by the page *and* by every worker. The eager GLB/STEP globs used to produce ~5000 requests per page load, Chrome dropped them with `net::ERR_INSUFFICIENT_RESOURCES`, and workers silently failed to load (the generator hung at "Generating: 10%"). `gltfLoader.ts` and `socketsLoader.ts` use lazy globs for this reason.
+- `WorkerPool` (`src/routes/beta/lib/workerPool.ts`): `reset()` rejects in-flight and queued tasks with a `CancelledError` (check with `isCancelled(e)` and ignore it); tasks accept a `timeoutMs`; a worker whose script fails to load rejects its task and is respawned lazily. In `App.svelte`, full renders are tracked by `lastFullRender`, separate from the shared `lastRenderNumber`, so drag-preview renders can't stall the progress bar.
+- Unibody key order (mirrored left clusters are generated, not stored) comes from `unibodyClusterOrder()` in `config.cosmos.ts`. Both `sideFromCosmosConfig` and `nthIndex` (hover/selection mapping) must use it; mirrored left fingers sit *before* the center cluster.
+- The center **trackball preset** (`src/lib/geometry/presets.ts`) contains two flat 5×80 mm blank "shaper" strips. On split boards they are required (without them the center piece fails with "Could not find a spot to place the microcontroller holder"). On unibody boards they meet the tented finger columns at a sharp fold, giving 0 mm web thickness; a unibody-specific variant (strips replaced by a blank shelf behind the ball) has been prototyped but not applied.
 
 ## Conventions
 
